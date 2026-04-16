@@ -1,0 +1,13 @@
+# Build outputs
+warc-archiver
+athena-cc
+
+# Archives
+archives/
+*.warc.gz
+*.errors.jsonl
+*.stats.db
+
+# Project config (contains credentials — never commit)
+config.yaml
+*~

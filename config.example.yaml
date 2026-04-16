@@ -1,0 +1,58 @@
+# config.yaml — project-wide configuration for warc-archiver tools.
+#
+# Copy this file to config.yaml and fill in your values.
+# config.yaml is listed in .gitignore and must never be committed
+# (it may contain AWS credentials).
+#
+# Precedence for all tools: CLI flags > environment variables > config.yaml > built-in defaults
+
+
+# ── archive-domains.sh ────────────────────────────────────────────────────────
+
+# Directory where WARC files are written.
+# Relative paths resolve from the project root (next to this file).
+output_dir: ./archives
+
+# Number of parallel workers per source.
+# Higher values speed up Wayback downloads but increase server load.
+# Recommended: 5–20 for Wayback, 3–5 for live crawls.
+workers: 10
+
+# Sources to run for each domain.
+# Wayback Machine is strongly recommended for obscure/defunct sites.
+# Live crawl and Common Crawl are opt-in.
+use_wayback: true
+use_live: false
+use_commoncrawl: false
+
+# Athena crawl IDs to search (comma-separated).
+# Each ID triggers a separate Athena query — more IDs = higher cost and time.
+# Leave empty or omit to use the default (CC-MAIN-2024-10).
+# Full list: https://commoncrawl.org/overview
+# Example: CC-MAIN-2024-10,CC-MAIN-2023-56,CC-MAIN-2023-50
+athena_crawls: CC-MAIN-2024-10
+
+
+# ── AWS / Athena ──────────────────────────────────────────────────────────────
+# Required only when use_commoncrawl is true.
+
+# Named AWS credentials profile from ~/.aws/credentials (recommended).
+# Using a named profile avoids storing secrets in this file.
+aws_profile: athena-cc
+
+# AWS region for Athena. The CC public dataset lives in us-east-1.
+aws_region: us-east-1
+
+# S3 URI where Athena writes query result CSVs.
+# The bucket must be in the same AWS region as Athena.
+# Example: s3://my-athena-results-bucket/cc-queries/
+athena_s3: s3://my-bucket/athena-results/
+
+# Inline AWS credentials (alternative to aws_profile).
+# WARNING: uncomment only if you cannot use a named profile.
+# aws_access_key_id:     AKIAXXXXXXXXXXXXXXXX
+# aws_secret_access_key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+
+# ── warc-archiver ─────────────────────────────────────────────────────────────
+# (reserved — the main warc-archiver binary does not yet read this file)
