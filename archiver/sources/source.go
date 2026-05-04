@@ -40,6 +40,15 @@ type Record struct {
 
 	// MimeType of the response body.
 	MimeType string
+
+	// ExtraHeaders are additional WARC headers written verbatim into the record.
+	// Keys should use the WARC-* convention (e.g. "WARC-CC-Archive").
+	ExtraHeaders map[string]string
+
+	// Via is the archive URL from which this record was obtained.
+	// When set, a WARC metadata record with a "via:" field is written
+	// concurrently with the response record.
+	Via string
 }
 
 // Source is the interface all archive sources must implement.

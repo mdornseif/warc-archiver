@@ -122,7 +122,8 @@ func main() {
 
 	stats := a.Stats()
 	fmt.Printf("\n=== Archive Complete ===\n")
-	fmt.Printf("Records written:    %d\n", stats.RecordsWritten)
+	fmt.Printf("URLs processed:     %d\n", stats.URLsProcessed)
+	fmt.Printf("Pages archived:     %d\n", stats.RecordsWritten)
 	fmt.Printf("Bytes written:      %s\n", humanBytes(stats.BytesWritten))
 	fmt.Printf("Duplicates skipped: %d\n", stats.Duplicates)
 	fmt.Printf("Errors:             %d\n", stats.Errors)

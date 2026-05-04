@@ -393,6 +393,7 @@ func (m *Memento) downloadMemento(ctx context.Context, me mementoEntry, original
 		TargetURI:       targetURI,
 		WarcDate:        me.Datetime,
 		Source:          source,
+		Via:             me.URI,
 		StatusCode:      resp.StatusCode,
 		ResponseHeaders: resp.Header.Clone(),
 		Body:            body,

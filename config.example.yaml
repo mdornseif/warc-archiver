@@ -11,7 +11,7 @@
 
 # Directory where WARC files are written.
 # Relative paths resolve from the project root (next to this file).
-output_dir: ./archives
+output_dir: ./WARC
 
 # Number of parallel workers per source.
 # Higher values speed up Wayback downloads but increase server load.

@@ -3,7 +3,7 @@ warc-archiver
 athena-cc
 
 # Archives
-archives/
+WARC/
 *.warc.gz
 *.errors.jsonl
 *.stats.db
@@ -11,3 +11,5 @@ archives/
 # Project config (contains credentials — never commit)
 config.yaml
 *~
+archives/*
+*.warc.gz

@@ -12,8 +12,9 @@ import (
 // The final_only flag controls whether every attempt is logged or just the
 // terminal outcome (success or last failure).
 type StatsDB struct {
-	db *sql.DB
-	mu sync.Mutex
+	db   *sql.DB
+	mu   sync.Mutex
+	path string
 }
 
 // NewStatsDB opens (or creates) a SQLite database at path and initialises the schema.
@@ -57,7 +58,7 @@ func NewStatsDB(path string) (*StatsDB, error) {
 		return nil, err
 	}
 
-	return &StatsDB{db: db}, nil
+	return &StatsDB{db: db, path: path}, nil
 }
 
 // RecordSuccess records a successful HTTP request. Safe to call from multiple goroutines.
@@ -93,6 +94,24 @@ func (s *StatsDB) insert(source, url string, status int, success bool, attempts 
 		source, url, status, successInt, attempts,
 		nullableString(errMsg),
 	)
+}
+
+// HasRecords reports whether any events were recorded.
+func (s *StatsDB) HasRecords() bool {
+	if s == nil {
+		return false
+	}
+	var n int
+	s.db.QueryRow("SELECT COUNT(*) FROM http_events").Scan(&n)
+	return n > 0
+}
+
+// Path returns the file path of this database.
+func (s *StatsDB) Path() string {
+	if s == nil {
+		return ""
+	}
+	return s.path
 }
 
 // Close closes the underlying database.

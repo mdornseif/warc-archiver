@@ -18,10 +18,18 @@ import (
 
 // Writer is a thread-safe WARC file writer.
 type Writer struct {
-	mu         sync.Mutex
-	gw         *gzip.Writer
-	marshaler  gowarc.Marshaler
-	out        io.WriteCloser
+	mu        sync.Mutex
+	gw        *gzip.Writer
+	marshaler gowarc.Marshaler
+	out       io.WriteCloser
+}
+
+// WarcInfoData holds the fields written into the opening warcinfo record.
+type WarcInfoData struct {
+	Filename string // written as WARC-Filename header
+	Software string // e.g. "warc-archiver/1.0"
+	Hostname string
+	IP       string
 }
 
 // NewWriter creates a new gzip-compressed WARC writer around w.
@@ -37,19 +45,58 @@ func NewWriter(w io.WriteCloser) (*Writer, error) {
 	}, nil
 }
 
-// WriteRecord serialises a Record into one or more WARC records and returns bytes written.
+// WriteWarcInfo writes the opening warcinfo record for the file.
+// Must be called before any response records.
+func (w *Writer) WriteWarcInfo(d WarcInfoData) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	rb := gowarc.NewRecordBuilder(gowarc.Warcinfo, gowarc.WithStrictValidation())
+	rb.AddWarcHeader(gowarc.WarcDate, time.Now().UTC().Format(time.RFC3339))
+	rb.AddWarcHeader(gowarc.WarcRecordID, fmt.Sprintf("<urn:uuid:%s>", newUUID()))
+	rb.AddWarcHeader(gowarc.ContentType, "application/warc-fields")
+	if d.Filename != "" {
+		rb.AddWarcHeader(gowarc.WarcFilename, d.Filename)
+	}
+
+	// Body: application/warc-fields key: value pairs.
+	var body strings.Builder
+	body.WriteString("format: WARC File Format 1.1\r\n")
+	if d.Software != "" {
+		fmt.Fprintf(&body, "software: %s\r\n", d.Software)
+	}
+	if d.Hostname != "" {
+		fmt.Fprintf(&body, "hostname: %s\r\n", d.Hostname)
+	}
+	if d.IP != "" {
+		fmt.Fprintf(&body, "ip: %s\r\n", d.IP)
+	}
+	rb.WriteString(body.String())
+
+	warcRec, _, err := rb.Build()
+	if err != nil {
+		return fmt.Errorf("building warcinfo record: %w", err)
+	}
+	defer warcRec.Close()
+
+	_, _, err = w.marshaler.Marshal(w.gw, warcRec, 0)
+	return err
+}
+
+// WriteRecord serialises a Record into a WARC response record (and an optional
+// metadata record when rec.Via is set) and returns total bytes written.
 func (w *Writer) WriteRecord(rec *sources.Record) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	rb := gowarc.NewRecordBuilder(gowarc.Response,
-		gowarc.WithStrictValidation(),
-	)
+	responseID := newUUID()
+
+	rb := gowarc.NewRecordBuilder(gowarc.Response, gowarc.WithStrictValidation())
 
 	// --- Mandatory WARC headers ---
 	rb.AddWarcHeader(gowarc.WarcTargetURI, rec.TargetURI)
 	rb.AddWarcHeader(gowarc.WarcDate, rec.WarcDate.UTC().Format(time.RFC3339))
-	rb.AddWarcHeader(gowarc.WarcRecordID, fmt.Sprintf("<urn:uuid:%s>", newUUID()))
+	rb.AddWarcHeader(gowarc.WarcRecordID, fmt.Sprintf("<urn:uuid:%s>", responseID))
 	rb.AddWarcHeader(gowarc.ContentType, "application/http; msgtype=response")
 
 	// Source annotation (non-standard but useful)
@@ -57,6 +104,10 @@ func (w *Writer) WriteRecord(rec *sources.Record) (int, error) {
 
 	if rec.PayloadDigest != "" {
 		rb.AddWarcHeader(gowarc.WarcPayloadDigest, rec.PayloadDigest)
+	}
+
+	for k, v := range rec.ExtraHeaders {
+		rb.AddWarcHeader(k, v)
 	}
 
 	// --- Body: reconstruct HTTP response block ---
@@ -72,9 +123,39 @@ func (w *Writer) WriteRecord(rec *sources.Record) (int, error) {
 	}
 	defer warcRec.Close()
 
-	// Marshal directly to the gzip writer
 	_, n, err := w.marshaler.Marshal(w.gw, warcRec, 0)
-	return int(n), err
+	if err != nil {
+		return int(n), err
+	}
+
+	// Write a metadata record pointing back to the response record via WARC-Concurrent-To.
+	if rec.Via != "" {
+		mn, _ := w.writeMetadata(responseID, rec)
+		n += mn
+	}
+
+	return int(n), nil
+}
+
+// writeMetadata writes one WARC metadata record with a via: field.
+// Called with the lock already held.
+func (w *Writer) writeMetadata(responseID string, rec *sources.Record) (int64, error) {
+	mb := gowarc.NewRecordBuilder(gowarc.Metadata, gowarc.WithStrictValidation())
+	mb.AddWarcHeader(gowarc.WarcTargetURI, rec.TargetURI)
+	mb.AddWarcHeader(gowarc.WarcDate, rec.WarcDate.UTC().Format(time.RFC3339))
+	mb.AddWarcHeader(gowarc.WarcRecordID, fmt.Sprintf("<urn:uuid:%s>", newUUID()))
+	mb.AddWarcHeader(gowarc.ContentType, "application/warc-fields")
+	mb.AddWarcHeader(gowarc.WarcConcurrentTo, fmt.Sprintf("<urn:uuid:%s>", responseID))
+	mb.WriteString(fmt.Sprintf("via: %s\r\n", rec.Via))
+
+	mr, _, err := mb.Build()
+	if err != nil {
+		return 0, fmt.Errorf("building metadata record: %w", err)
+	}
+	defer mr.Close()
+
+	_, n, err := w.marshaler.Marshal(w.gw, mr, 0)
+	return n, err
 }
 
 // Close flushes and closes the underlying writer.

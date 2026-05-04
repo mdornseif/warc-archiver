@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +30,7 @@ type Config struct {
 
 // Stats holds runtime statistics.
 type Stats struct {
+	URLsProcessed  int64
 	RecordsWritten int64
 	BytesWritten   int64
 	Duplicates     int64
@@ -66,6 +69,17 @@ func New(cfg Config) (*Archiver, error) {
 		return nil, err
 	}
 
+	if err := w.WriteWarcInfo(warc.WarcInfoData{
+		Filename: filepath.Base(cfg.OutputFile),
+		Software: "warc-archiver/1.0",
+		Hostname: localHostname(),
+		IP:       localIP(),
+	}); err != nil {
+		w.Close()
+		os.Remove(openPath)
+		return nil, fmt.Errorf("writing warcinfo record: %w", err)
+	}
+
 	logger := log.New(os.Stderr, "[archiver] ", log.LstdFlags)
 
 	// Create the HTTP error log next to the WARC file.
@@ -97,20 +111,41 @@ func New(cfg Config) (*Archiver, error) {
 	}, nil
 }
 
-// Close finalises the WARC file, error log, and stats DB, then renames
-// the in-progress .open file to its final name.
+// Close finalises the WARC file, error log, and stats DB.
+// If no response records were written the WARC .open file is removed instead of
+// renamed, and any empty side files (error log, stats DB) are also removed.
 func (a *Archiver) Close() error {
+	errLogHasRecords := a.errLog.HasRecords()
+	statsHasRecords := a.statsDB.HasRecords()
+
 	a.errLog.Close()
 	a.statsDB.Close()
+
 	if err := a.writer.Close(); err != nil {
 		return err
 	}
+
+	if atomic.LoadInt64(&a.stats.RecordsWritten) == 0 {
+		os.Remove(a.finalPath + ".open")
+		os.Remove(a.errLog.Path())
+		os.Remove(a.statsDB.Path())
+		return nil
+	}
+
+	if !errLogHasRecords {
+		os.Remove(a.errLog.Path())
+	}
+	if !statsHasRecords {
+		os.Remove(a.statsDB.Path())
+	}
+
 	return os.Rename(a.finalPath+".open", a.finalPath)
 }
 
 // Stats returns a snapshot of the current statistics.
 func (a *Archiver) Stats() Stats {
 	return Stats{
+		URLsProcessed:  atomic.LoadInt64(&a.stats.URLsProcessed),
 		RecordsWritten: atomic.LoadInt64(&a.stats.RecordsWritten),
 		BytesWritten:   atomic.LoadInt64(&a.stats.BytesWritten),
 		Duplicates:     atomic.LoadInt64(&a.stats.Duplicates),
@@ -215,6 +250,8 @@ func (a *Archiver) startSources(ctx context.Context, wg *sync.WaitGroup, targets
 // consumeRecords reads from the records channel, deduplicates, and writes WARC records.
 func (a *Archiver) consumeRecords(records <-chan *sources.Record) error {
 	for rec := range records {
+		atomic.AddInt64(&a.stats.URLsProcessed, 1)
+
 		// Deduplicate by (URL, digest)
 		key := deduplicationKey(rec)
 		if a.dedup.Seen(key) {
@@ -265,6 +302,26 @@ func normaliseURL(raw string) (string, error) {
 
 func hasScheme(u string) bool {
 	return len(u) > 8 && (u[:7] == "http://" || u[:8] == "https://")
+}
+
+func localHostname() string {
+	h, _ := os.Hostname()
+	return h
+}
+
+func localIP() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, addr := range addrs {
+		if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+			if v4 := ipnet.IP.To4(); v4 != nil {
+				return v4.String()
+			}
+		}
+	}
+	return ""
 }
 
 

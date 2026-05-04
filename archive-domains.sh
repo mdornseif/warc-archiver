@@ -88,7 +88,7 @@ WARC_BIN="${SCRIPT_DIR}/warc-archiver"
 ATHENA_BIN="${SCRIPT_DIR}/athena-cc"
 
 # -- Built-in defaults (lowest priority) --------------------------------------
-OUTPUT_DIR="${SCRIPT_DIR}/archives"
+OUTPUT_DIR="${SCRIPT_DIR}/WARC"
 WORKERS=10
 USE_WAYBACK=1   # on by default; disable via config use_wayback: false
 USE_LIVE=0

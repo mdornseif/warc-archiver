@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,9 +113,15 @@ func (a *AthenaCC) Fetch(ctx context.Context, targets []string, out chan<- *Reco
 		target  string
 	}
 
-	jobs := make(chan job, len(targets)*len(a.cfg.Crawls))
+	// Sort crawl IDs ascending (oldest first). CC-MAIN-YYYY-WW sorts correctly
+	// alphabetically, so a plain sort gives chronological order.
+	crawls := make([]string, len(a.cfg.Crawls))
+	copy(crawls, a.cfg.Crawls)
+	sort.Strings(crawls)
+
+	jobs := make(chan job, len(targets)*len(crawls))
 	for _, t := range targets {
-		for _, c := range a.cfg.Crawls {
+		for _, c := range crawls {
 			jobs <- job{crawlID: c, target: t}
 		}
 	}
@@ -376,6 +383,13 @@ func (a *AthenaCC) downloadWARCBlock(
 		Source:      "athenacrawl:" + crawlID,
 		RawResponse: httpBlock,
 		MimeType:    mimeType,
+		Via:         warcURL,
+		ExtraHeaders: map[string]string{
+			"WARC-CC-Archive":     crawlID,
+			"WARC-CC-WARC-File":   warcFile,
+			"WARC-CC-WARC-Offset": strconv.FormatInt(offset, 10),
+			"WARC-CC-WARC-Length": strconv.FormatInt(length, 10),
+		},
 	}, nil
 }
 
