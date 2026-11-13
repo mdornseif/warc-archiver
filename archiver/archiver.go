@@ -160,7 +160,7 @@ func (a *Archiver) ArchiveURL(rawURL string) error {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	a.startSources(ctx, &wg, []string{rawURL}, false, records)
+	a.startSources(ctx, &wg, []string{rawURL}, false, false, records)
 
 	go func() {
 		wg.Wait()
@@ -177,7 +177,24 @@ func (a *Archiver) ArchiveDomain(domain string) error {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	a.startSources(ctx, &wg, []string{domain}, true, records)
+	a.startSources(ctx, &wg, []string{domain}, true, false, records)
+
+	go func() {
+		wg.Wait()
+		close(records)
+	}()
+
+	return a.consumeRecords(records)
+}
+
+// ArchivePrefix archives all URLs under the given URL prefix from all enabled sources.
+func (a *Archiver) ArchivePrefix(prefixURL string) error {
+	records := make(chan *sources.Record, 256)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	a.startSources(ctx, &wg, []string{prefixURL}, false, true, records)
 
 	go func() {
 		wg.Wait()
@@ -190,12 +207,13 @@ func (a *Archiver) ArchiveDomain(domain string) error {
 // startSources launches all enabled source goroutines.
 // Memento and Live run concurrently first; Common Crawl starts only after both finish
 // so it can benefit from deduplication against already-written records.
-func (a *Archiver) startSources(ctx context.Context, wg *sync.WaitGroup, targets []string, isDomain bool, out chan<- *sources.Record) {
+func (a *Archiver) startSources(ctx context.Context, wg *sync.WaitGroup, targets []string, isDomain, isPrefix bool, out chan<- *sources.Record) {
 	opts := sources.Options{
 		Workers:  a.cfg.Workers,
 		From:     a.cfg.From,
 		To:       a.cfg.To,
 		IsDomain: isDomain,
+		IsPrefix: isPrefix,
 		Verbose:  a.cfg.Verbose,
 		ErrorLog: a.errLog,
 		StatsDB:  a.statsDB,

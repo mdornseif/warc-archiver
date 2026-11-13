@@ -1,0 +1,23 @@
+[Unit]
+# Optional -- der Betrieb laeuft derzeit manuell. Zum Aktivieren:
+#   sudo cp zeno-inbox.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now zeno-inbox.timer
+Description=Zeno crawlt URL-Listen aus dem Bucket archivebox-in
+Documentation=file:/home/archive/zeno-inbox/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=archive
+Group=archive
+WorkingDirectory=/home/archive
+ExecStart=/home/archive/zeno-inbox/zeno-inbox.sh
+# Ein Crawl darf lange laufen; das Skript nimmt sich per flock selbst aus dem Weg.
+TimeoutStartSec=infinity
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+
+[Install]
+WantedBy=multi-user.target

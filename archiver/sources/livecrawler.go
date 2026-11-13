@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"log"
@@ -25,16 +26,28 @@ func isTLSError(err error) bool {
 
 // LiveCrawler crawls URLs directly (live web), used as fallback when archives have no copy.
 type LiveCrawler struct {
-	opts    Options
-	client  *HTTPClient
-	logger  *log.Logger
+	opts     Options
+	client   *HTTPClient
+	logger   *log.Logger
+	prefixes []string // in IsPrefix mode: normalised seed URLs used to filter discovered links
 }
 
 // NewLiveCrawler creates a new LiveCrawler source.
 func NewLiveCrawler(opts Options) *LiveCrawler {
+	client := NewHTTPClient(1, 3).WithErrorLog("live", opts.ErrorLog).WithStatsDB(opts.StatsDB)
+	// Many sites (especially on shared hosting like Kasserver) have TLS certificate
+	// mismatches but serve content correctly over HTTPS. Skip verification so we
+	// can still capture the content via HTTPS without falling back to plain HTTP.
+	if tr, ok := client.client.Transport.(*http.Transport); ok {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	} else {
+		client.client.Transport = &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+	}
 	return &LiveCrawler{
 		opts:   opts,
-		client: NewHTTPClient(1, 3).WithErrorLog("live", opts.ErrorLog).WithStatsDB(opts.StatsDB),
+		client: client,
 		logger: log.Default(),
 	}
 }
@@ -48,12 +61,15 @@ func (lc *LiveCrawler) Fetch(ctx context.Context, targets []string, out chan<- *
 	// The closer goroutine waits for pending to reach zero before closing jobs.
 	var pending sync.WaitGroup
 
-	// Seed jobs
+	// Seed jobs and record normalised prefixes for IsPrefix mode.
 	for _, t := range targets {
 		u, err := normaliseTarget(t)
 		if err != nil {
 			lc.logger.Printf("[live] invalid URL %s: %v", t, err)
 			continue
+		}
+		if lc.opts.IsPrefix {
+			lc.prefixes = append(lc.prefixes, u)
 		}
 		pending.Add(1)
 		jobs <- u
@@ -88,8 +104,8 @@ func (lc *LiveCrawler) Fetch(ctx context.Context, targets []string, out chan<- *
 						if err != nil && ctx.Err() == nil {
 							lc.logger.Printf("[live] error %s: %v", u, err)
 						}
-						// Enqueue discovered links (domain mode only)
-						if lc.opts.IsDomain {
+						// Enqueue discovered links (domain or prefix mode)
+						if lc.opts.IsDomain || lc.opts.IsPrefix {
 							for _, link := range links {
 								select {
 								case jobs <- link:
@@ -152,11 +168,16 @@ func (lc *LiveCrawler) crawlURL(ctx context.Context, rawURL string, out chan<- *
 		return nil, ctx.Err()
 	}
 
-	// Extract links for domain crawl
+	// Extract links for domain or prefix crawl
 	var links []string
-	if lc.opts.IsDomain && isHTML(resp.Header) {
-		links = extractLinks(rawURL, bodyBytes)
-		links = filterSameDomain(rawURL, links)
+	if isHTML(resp.Header) {
+		if lc.opts.IsDomain {
+			links = extractLinks(rawURL, bodyBytes)
+			links = filterSameDomain(rawURL, links)
+		} else if lc.opts.IsPrefix {
+			links = extractLinks(rawURL, bodyBytes)
+			links = filterSamePrefix(lc.prefixes, links)
+		}
 	}
 	return links, nil
 }
@@ -221,6 +242,8 @@ func extractLinks(base string, body []byte) []string {
 }
 
 // filterSameDomain keeps only links on the same host as the base URL.
+// Query strings are preserved: obstsorten.php?sorte=315 and obstsorten.php?sorte=316
+// are treated as distinct URLs.
 func filterSameDomain(base string, links []string) []string {
 	baseURL, err := url.Parse(base)
 	if err != nil {
@@ -241,10 +264,40 @@ func filterSameDomain(base string, links []string) []string {
 		if hostname(u.Host) != baseDomain {
 			continue
 		}
-		clean := u.Scheme + "://" + u.Host + u.Path
-		if !seen[clean] {
-			seen[clean] = true
+		// Include query string in dedup key so different sorten aren't collapsed.
+		key := u.Scheme + "://" + u.Host + u.Path
+		if u.RawQuery != "" {
+			key += "?" + u.RawQuery
+		}
+		if !seen[key] {
+			seen[key] = true
 			result = append(result, link)
+		}
+	}
+	return result
+}
+
+// filterSamePrefix keeps only links whose scheme+host+path start with one of the given prefixes.
+// Query strings are preserved so different param values aren't collapsed.
+func filterSamePrefix(prefixes []string, links []string) []string {
+	var result []string
+	seen := map[string]bool{}
+	for _, link := range links {
+		u, err := url.Parse(link)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
+		}
+		// Include query string in dedup key.
+		key := u.Scheme + "://" + u.Host + u.Path
+		if u.RawQuery != "" {
+			key += "?" + u.RawQuery
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(key, prefix) && !seen[key] {
+				seen[key] = true
+				result = append(result, link)
+				break
+			}
 		}
 	}
 	return result

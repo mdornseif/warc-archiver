@@ -227,13 +227,12 @@ func (cc *CommonCrawl) buildIndexURL(crawlID, query string) string {
 	base := ccIndexBase + crawlID + "-index"
 	q := url.Values{}
 
+	q.Set("url", query)
 	if cc.opts.IsDomain {
-		// matchType=domain covers all URLs on the domain and its subdomains.
-		// The url parameter is just the bare domain; no path wildcard needed.
-		q.Set("url", query)
 		q.Set("matchType", "domain")
+	} else if cc.opts.IsPrefix {
+		q.Set("matchType", "prefix")
 	} else {
-		q.Set("url", query)
 		q.Set("matchType", "exact")
 	}
 	q.Set("output", "json")

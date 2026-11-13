@@ -3,27 +3,29 @@
 #
 # -- Strategy ------------------------------------------------------------------
 #
-# For each domain the script runs up to three sources in order:
+# For each domain the script runs all three sources in order. Every source is
+# ON BY DEFAULT; each can be switched off individually (see Options below).
 #
-#   1. Common Crawl via Athena  (opt-in: -a or use_commoncrawl: true in config.yaml)
+#   1. Common Crawl via Athena  (disable: -A or use_commoncrawl: false)
 #      Submits a SQL query to Amazon Athena against the CC columnar index
 #      (ccindex.ccindex), waits for results (polls every 2-30 s with backoff),
 #      then downloads each matching WARC block via HTTP Range request.
 #      Scans only the requested partitions (crawl + subset = 'warc'), so cost
 #      scales with the number of crawl IDs searched, not the full dataset size.
-#      Requires AWS credentials and an S3 staging bucket.
+#      Requires AWS credentials and an S3 staging bucket; if either is missing
+#      the source is skipped with a warning and the run continues.
 #      Best for high-traffic, well-known domains; obscure sites are often absent.
 #
-#   2. Wayback Machine  (always on by default, via warc-archiver -sources memento)
+#   2. Wayback Machine  (disable: -W or use_wayback: false)
 #      Queries the Internet Archive's TimeMap to enumerate every snapshot ever
 #      taken of the domain, then downloads each one as a raw HTTP response.
 #      Best source for obscure/defunct sites that Common Crawl rarely indexed.
 #      Rate-limited to 2 req/s automatically; respects IA's crawl policies.
 #
-#   3. Live web  (opt-in: -l or use_live: true in config.yaml)
+#   3. Live web  (disable: -L or use_live: false)
 #      Fetches the site as it exists right now and follows links within the
 #      domain (BFS, depth 2). Rate-limited to 1 req/s.
-#      Use with care: skip for known-offline sites or large domains.
+#      Switch off for known-offline sites or very large domains.
 #
 # -- Idempotency ---------------------------------------------------------------
 #
@@ -59,8 +61,14 @@
 #   -C FILE       Config YAML file (default: ./config.yaml)
 #   -o DIR        Output directory (overrides config output_dir)
 #   -w N          Workers per source (overrides config workers)
-#   -a            Enable Common Crawl via Athena (overrides config use_commoncrawl)
-#   -l            Enable live web crawl (overrides config use_live)
+#   -S LIST       Run exactly these sources, comma-separated. Overrides all
+#                 other source flags and config keys.
+#                 Names: commoncrawl (cc, athena), wayback (memento, ia), live
+#   -A            Disable Common Crawl via Athena
+#   -W            Disable Wayback Machine
+#   -L            Disable live web crawl
+#   -a            Enable Common Crawl via Athena (default; kept for compatibility)
+#   -l            Enable live web crawl (default; kept for compatibility)
 #   -f FILE       Read domains from file, one per line (# = comment, blank = skip)
 #   -s S3URI      Athena results S3 URI (overrides config athena_s3)
 #   -p PROFILE    AWS credentials profile (overrides config aws_profile)
@@ -75,9 +83,11 @@
 #   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  standard AWS env vars
 #
 # Examples:
-#   ./archive-domains.sh apfelmann.de der-apfelmann.com
+#   ./archive-domains.sh apfelmann.de der-apfelmann.com   # all three sources
 #   ./archive-domains.sh -f domains.txt
-#   ./archive-domains.sh -o /data/archives -a -f domains.txt
+#   ./archive-domains.sh -A -f domains.txt          # skip Common Crawl (no AWS)
+#   ./archive-domains.sh -S wayback,live -f domains.txt
+#   ./archive-domains.sh -o /data/archives -f domains.txt
 #   ./archive-domains.sh -n -f domains.txt   # dry run -- shows commands only
 
 set -euo pipefail
@@ -88,11 +98,13 @@ WARC_BIN="${SCRIPT_DIR}/warc-archiver"
 ATHENA_BIN="${SCRIPT_DIR}/athena-cc"
 
 # -- Built-in defaults (lowest priority) --------------------------------------
+# All three sources run by default. Turn individual ones off with -A/-W/-L,
+# with -S to pick an explicit set, or with use_*: false in config.yaml.
 OUTPUT_DIR="${SCRIPT_DIR}/WARC"
 WORKERS=10
-USE_WAYBACK=1   # on by default; disable via config use_wayback: false
-USE_LIVE=0
-USE_ATHENA=0
+USE_ATHENA=1
+USE_WAYBACK=1
+USE_LIVE=1
 ATHENA_S3="${ATHENA_S3:-}"
 ATHENA_PROFILE="${ATHENA_PROFILE:-}"
 ATHENA_CRAWLS=""
@@ -101,17 +113,49 @@ VERBOSE=0
 DRY_RUN=0
 
 # -- Colours -------------------------------------------------------------------
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; RESET='\033[0m'
+# $'...' embeds real ESC bytes, so plain printf '%s' renders them. (With the
+# old '\033[...' form only `echo -e` interpreted the escapes.)
+# Colour is suppressed when stdout is not a terminal, keeping piped output and
+# log files clean.
+if [[ -t 1 ]]; then
+    RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'
+    CYAN=$'\033[0;36m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
+else
+    RED=''; GREEN=''; YELLOW=''; CYAN=''; BOLD=''; RESET=''
+fi
 
-log()  { echo -e "${CYAN}[$(date +%H:%M:%S)]${RESET} $*"; }
-ok()   { echo -e "${GREEN}[$(date +%H:%M:%S)] [OK]${RESET} $*"; }
-warn() { echo -e "${YELLOW}[$(date +%H:%M:%S)] !${RESET} $*"; }
-fail() { echo -e "${RED}[$(date +%H:%M:%S)] [FAIL]${RESET} $*"; }
+# printf, not `echo -e`: under POSIX-mode shells (e.g. `sh archive-domains.sh`
+# on macOS) echo does not accept -e and prints the flag literally.
+log()  { printf '%s[%s]%s %s\n' "$CYAN"   "$(date +%H:%M:%S)" "$RESET" "$*"; }
+ok()   { printf '%s[%s] [OK]%s %s\n' "$GREEN"  "$(date +%H:%M:%S)" "$RESET" "$*"; }
+warn() { printf '%s[%s] !%s %s\n' "$YELLOW" "$(date +%H:%M:%S)" "$RESET" "$*"; }
+fail() { printf '%s[%s] [FAIL]%s %s\n' "$RED" "$(date +%H:%M:%S)" "$RESET" "$*"; }
 
 usage() {
     grep '^#' "$0" | grep -v '^#!/' | sed 's/^# \{0,1\}//'
     exit 0
+}
+
+# -- Source selection (-S) -----------------------------------------------------
+# Parses a comma-separated source list and switches on exactly those sources.
+# Aliases keep the names usable no matter which vocabulary the caller has in
+# mind (CC/Athena, Wayback/Memento/IA).
+parse_sources() {
+    local list="$1" name
+    local -a names=()
+    USE_ATHENA=0; USE_WAYBACK=0; USE_LIVE=0
+    IFS=',' read -r -a names <<< "$list"
+    for name in "${names[@]}"; do
+        name="${name//[[:space:]]/}"
+        name="$(printf '%s' "$name" | tr 'A-Z' 'a-z')"   # bash 3.2 has no ${x,,}
+        case "$name" in
+            "")                             ;;
+            commoncrawl|cc|athena)          USE_ATHENA=1 ;;
+            wayback|memento|ia|archive.org) USE_WAYBACK=1 ;;
+            live|livecrawler|web)           USE_LIVE=1 ;;
+            *) echo "Unknown source: $name (want commoncrawl, wayback, live)" >&2; exit 1 ;;
+        esac
+    done
 }
 
 # -- YAML config loader --------------------------------------------------------
@@ -204,12 +248,19 @@ fi
 if [[ -n "$CONFIG_FILE" ]]; then load_config "$CONFIG_FILE"; fi
 
 # Pass 2: CLI flags override everything loaded so far.
+# -S is applied last (after the loop) so it wins over -A/-W/-L/-a/-l no matter
+# what order the flags appeared in.
+SOURCE_LIST=""
 OPTIND=1
-while getopts ":C:o:w:als:p:c:f:vnh" opt; do
+while getopts ":C:o:w:S:AWLals:p:c:f:vnh" opt; do
     case $opt in
         C) : ;;  # already handled in pass 1
         o) OUTPUT_DIR="$OPTARG" ;;
         w) WORKERS="$OPTARG" ;;
+        S) SOURCE_LIST="$OPTARG" ;;
+        A) USE_ATHENA=0 ;;
+        W) USE_WAYBACK=0 ;;
+        L) USE_LIVE=0 ;;
         a) USE_ATHENA=1 ;;
         l) USE_LIVE=1 ;;
         s) ATHENA_S3="$OPTARG" ;;
@@ -224,6 +275,14 @@ while getopts ":C:o:w:als:p:c:f:vnh" opt; do
     esac
 done
 shift $((OPTIND - 1))
+
+if [[ -n "$SOURCE_LIST" ]]; then parse_sources "$SOURCE_LIST"; fi
+
+if [[ $USE_ATHENA -eq 0 && $USE_WAYBACK -eq 0 && $USE_LIVE -eq 0 ]]; then
+    echo "All sources disabled -- nothing to do." >&2
+    echo "Run '$0 -h' for help." >&2
+    exit 1
+fi
 
 # -- Collect domains -----------------------------------------------------------
 DOMAINS=()
@@ -250,29 +309,35 @@ fi
 # -- Validate binaries ---------------------------------------------------------
 # Check each binary independently so partial builds still work.
 check_binary() {
-    local bin="$1" name="$2"
+    local bin="$1" name="$2" pkg="$3"
     if [[ ! -x "$bin" ]]; then
         warn "$name not found at $bin"
-        warn "  Build: cd $SCRIPT_DIR && go build -o $name ."
+        warn "  Build: cd $SCRIPT_DIR && go build -o $name $pkg"
         return 1
     fi
     return 0
 }
 
 WARC_OK=0
-if check_binary "$WARC_BIN" "warc-archiver"; then WARC_OK=1; fi
+if [[ $USE_WAYBACK -eq 1 || $USE_LIVE -eq 1 ]]; then
+    if check_binary "$WARC_BIN" "warc-archiver" "."; then WARC_OK=1; fi
+fi
 
+# Common Crawl runs by default, so a missing binary or unconfigured S3 bucket
+# must not be fatal: warn, drop the source, and continue with the rest.
 ATHENA_OK=0
 if [[ $USE_ATHENA -eq 1 ]]; then
-    if check_binary "$ATHENA_BIN" "athena-cc"; then ATHENA_OK=1; fi
+    if check_binary "$ATHENA_BIN" "athena-cc" "./cmd/athena-cc/"; then ATHENA_OK=1; fi
     if [[ $ATHENA_OK -eq 1 && -z "$ATHENA_S3" ]]; then
-        warn "Athena enabled but athena_s3 / ATHENA_S3 / -s is not set -- Athena skipped"
+        warn "Common Crawl enabled but athena_s3 / ATHENA_S3 / -s is not set -- skipping it"
         ATHENA_OK=0
     fi
+    if [[ $ATHENA_OK -eq 0 ]]; then USE_ATHENA=0; fi
 fi
 
 if [[ $WARC_OK -eq 0 && $ATHENA_OK -eq 0 ]]; then
-    echo "No usable binaries found. Build the project first:" >&2
+    echo "No usable source remains -- see the warnings above." >&2
+    echo "Missing binaries? Build them:" >&2
     echo "  cd $SCRIPT_DIR && go build -o warc-archiver . && go build -o athena-cc ./cmd/athena-cc/" >&2
     exit 1
 fi
@@ -379,17 +444,19 @@ archive_domain() {
 }
 
 # -- Summary header ------------------------------------------------------------
+# Reflects the effective set: sources dropped during validation (missing binary,
+# unset S3 bucket) are already switched off by this point.
 sources_label=""
-if [[ $USE_ATHENA  -eq 1 ]]; then sources_label="Common Crawl (Athena)"; fi
-if [[ $USE_WAYBACK -eq 1 ]]; then sources_label="${sources_label:+$sources_label, }Wayback Machine"; fi
-if [[ $USE_LIVE    -eq 1 ]]; then sources_label="${sources_label:+$sources_label, }live web"; fi
+if [[ $USE_ATHENA  -eq 1 && $ATHENA_OK -eq 1 ]]; then sources_label="Common Crawl (Athena)"; fi
+if [[ $USE_WAYBACK -eq 1 && $WARC_OK   -eq 1 ]]; then sources_label="${sources_label:+$sources_label, }Wayback Machine"; fi
+if [[ $USE_LIVE    -eq 1 && $WARC_OK   -eq 1 ]]; then sources_label="${sources_label:+$sources_label, }live web"; fi
 
-echo -e "\n${BOLD}warc-archiver bulk domain archiver${RESET}"
+printf '\n%swarc-archiver bulk domain archiver%s\n' "$BOLD" "$RESET"
 printf "Output dir : %s\n" "$OUTPUT_DIR"
 printf "Workers    : %s\n" "$WORKERS"
 printf "Sources    : %s\n" "$sources_label"
 printf "Domains    : %d\n" "${#DOMAINS[@]}"
-if [[ $DRY_RUN -eq 1 ]]; then echo -e "${YELLOW}DRY RUN -- no files will be written${RESET}"; fi
+if [[ $DRY_RUN -eq 1 ]]; then printf '%sDRY RUN -- no files will be written%s\n' "$YELLOW" "$RESET"; fi
 echo
 
 # -- Main loop -----------------------------------------------------------------
@@ -400,7 +467,7 @@ for domain in "${DOMAINS[@]}"; do
 done
 
 # -- Final summary -------------------------------------------------------------
-echo -e "${BOLD}=== Done ===${RESET}"
+printf '%s=== Done ===%s\n' "$BOLD" "$RESET"
 printf "Domains processed : %d\n" "$TOTAL"
 printf "Archives created  : %d\n" "$DONE"
 printf "Skipped (exist)   : %d\n" "$SKIPPED"

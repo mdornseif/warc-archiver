@@ -15,36 +15,61 @@ import (
 // Memento TimeGate endpoints tried (in order) when CDX enumeration fails.
 var mementoTimeGates = []string{
 	// "https://timetravel.mementoweb.org/timegate/", // Aggregator – appears permanently offline as of 2025
-	"https://web.archive.org/web/",                // Internet Archive directly
-	"https://arquivo.pt/wayback/",                 // Portuguese Web Archive
-	"https://webarchive.org.uk/wayback/archive/",  // UK Web Archive
+	"https://web.archive.org/web/", // Internet Archive directly
+	"https://arquivo.pt/wayback/",  // Portuguese Web Archive
+	// UK Web Archive removed: serves a "400 Redirect" HTML stub, no public API.
 }
 
-// cdxArchive describes a web archive with a CDX API compatible with the
-// IA CDX API (JSON array-of-arrays output).
+// cdxFormat identifies the response encoding of a CDX endpoint. The two are
+// wire-incompatible even though both are requested with output=json.
+type cdxFormat int
+
+const (
+	// cdxJSONArray is the classic IA CDX server format: a single JSON array of
+	// arrays whose first element is the header row.
+	//   [["timestamp","original","digest"],["2024...","http://...","ABC"]]
+	cdxJSONArray cdxFormat = iota
+	// cdxJSONLines is the pywb/OpenWayback CDXJ format: newline-delimited JSON
+	// objects, no header row, served as text/x-ndjson.
+	//   {"timestamp": "1996...", "url": "http://...", "digest": "ABC"}
+	cdxJSONLines
+)
+
+// cdxArchive describes a web archive exposing a CDX query API.
 type cdxArchive struct {
 	name        string // human-readable label used in log output
 	endpoint    string // CDX API base URL
 	uriTemplate string // Sprintf template for the URI-M: first %s=timestamp, second %s=original
+	format      cdxFormat
+	// urlField is the name this endpoint uses for the original URL in the
+	// `fl` field list. IA calls it "original", pywb calls it "url"; asking for
+	// the wrong one silently omits the column from the response.
+	urlField string
 }
 
 // defaultCDXArchives lists archives queried IN PARALLEL for domain CDX lookups.
 // Archives listed first have their unique entries preferred after deduplication.
+//
+// The UK Web Archive (webarchive.org.uk) is deliberately absent: it runs no
+// public CDX API. Every path under /wayback/ answers 200 with a
+// "400 Redirect" HTML stub regardless of query or User-Agent, which is what
+// used to surface as a confusing `JSON parse: invalid character '<'` error.
+// Its holdings are largely reading-room-only, so there is nothing to fetch
+// remotely even when a URL is present.
 var defaultCDXArchives = []cdxArchive{
 	{
 		name:        "arquivo.pt",
-		endpoint:    "https://arquivo.pt/wayback/cdx/search/cdx",
+		endpoint:    "https://arquivo.pt/wayback/cdx",
 		uriTemplate: "https://arquivo.pt/wayback/%s/%s",
-	},
-	{
-		name:        "webarchive.org.uk",
-		endpoint:    "https://www.webarchive.org.uk/wayback/archive/cdx",
-		uriTemplate: "https://www.webarchive.org.uk/wayback/archive/%s/%s",
+		format:      cdxJSONLines,
+		urlField:    "url",
 	},
 	{
 		name:        "web.archive.org",
 		endpoint:    "https://web.archive.org/cdx/search/cdx",
 		uriTemplate: "https://web.archive.org/web/%sid_/%s",
+		format:      cdxJSONArray,
+		urlField:    "original",
 	},
 }
 
@@ -155,33 +180,36 @@ func (m *Memento) fetchTarget(ctx context.Context, target string, out chan<- *Re
 
 // fetchTimeMap enumerates mementos for targetURL.
 //
-// Domain mode: queries all cdxArchives IN PARALLEL and merges results,
+// Domain/prefix mode: queries all cdxArchives IN PARALLEL and merges results,
 // deduplicating by (original URL + digest) so each unique page version
 // is downloaded exactly once regardless of which archive holds it.
 //
 // Single-URL mode: uses the IA JSON TimeMap endpoint directly.
 func (m *Memento) fetchTimeMap(ctx context.Context, targetURL string) ([]mementoEntry, error) {
 	if m.opts.IsDomain {
-		return m.fetchDomainCDX(ctx, targetURL)
+		return m.fetchMultiArchiveCDX(ctx, targetURL, "domain")
+	}
+	if m.opts.IsPrefix {
+		return m.fetchMultiArchiveCDX(ctx, targetURL, "prefix")
 	}
 
-	// Single-URL: IA JSON TimeMap with digest-based deduplication.
-	q := url.Values{}
-	q.Set("collapse", "digest")
-	if !m.opts.From.IsZero() {
-		q.Set("from", m.opts.From.Format("20060102150405"))
-	}
-	if !m.opts.To.IsZero() {
-		q.Set("to", m.opts.To.Format("20060102150405"))
-	}
-	tmURL := "https://web.archive.org/timemap/json/" + targetURL + "?" + q.Encode()
-	m.logger.Printf("[memento] querying %s", tmURL)
-	return m.queryCDX(ctx, tmURL, "https://web.archive.org/web/%sid_/%s")
+	// Single-URL: same CDX path as domain mode, with matchType=exact.
+	//
+	// This used to query IA's /timemap/json/ endpoint, which was wrong twice
+	// over: the path is missing the /web/ segment (404 + HTML page), and even
+	// at the correct path that endpoint ignores collapse=digest and answers
+	// with a bare "[]". Both failures were silent -- enumeration "succeeded"
+	// with zero snapshots and the code fell back to a single TimeGate hit, so
+	// -url mode captured one snapshot instead of the full history.
+	// The CDX API honours collapse, from/to and fl, and covers every
+	// configured archive rather than only IA.
+	return m.fetchMultiArchiveCDX(ctx, targetURL, "exact")
 }
 
-// fetchDomainCDX queries all configured CDX archives in parallel for a domain,
-// then merges the results deduplicating by (original+digest).
-func (m *Memento) fetchDomainCDX(ctx context.Context, domain string) ([]mementoEntry, error) {
+// fetchMultiArchiveCDX queries all configured CDX archives in parallel using
+// the given matchType ("domain" or "prefix"), then merges results deduplicating
+// by (original+digest).
+func (m *Memento) fetchMultiArchiveCDX(ctx context.Context, query, matchType string) ([]mementoEntry, error) {
 	type result struct {
 		archive string
 		entries []mementoEntry
@@ -194,10 +222,11 @@ func (m *Memento) fetchDomainCDX(ctx context.Context, domain string) ([]mementoE
 		arch := arch // capture
 		go func() {
 			q := url.Values{}
-			q.Set("url", domain)
-			q.Set("matchType", "domain")
+			q.Set("url", query)
+			q.Set("matchType", matchType)
 			q.Set("output", "json")
-			q.Set("fl", "timestamp,original,digest")
+			// Field names differ per implementation; see cdxArchive.urlField.
+			q.Set("fl", "timestamp,"+arch.urlField+",digest")
 			q.Set("collapse", "digest")
 			if !m.opts.From.IsZero() {
 				q.Set("from", m.opts.From.Format("20060102150405"))
@@ -206,8 +235,8 @@ func (m *Memento) fetchDomainCDX(ctx context.Context, domain string) ([]mementoE
 				q.Set("to", m.opts.To.Format("20060102150405"))
 			}
 			cdxURL := arch.endpoint + "?" + q.Encode()
-			m.logger.Printf("[memento] querying %s CDX for %s", arch.name, domain)
-			entries, err := m.queryCDX(ctx, cdxURL, arch.uriTemplate)
+			m.logger.Printf("[memento] querying %s CDX (%s) for %s", arch.name, matchType, query)
+			entries, err := m.queryCDXFormat(ctx, cdxURL, arch.uriTemplate, arch.format)
 			ch <- result{archive: arch.name, entries: entries, err: err}
 		}()
 	}
@@ -231,7 +260,7 @@ func (m *Memento) fetchDomainCDX(ctx context.Context, domain string) ([]mementoE
 			}
 		}
 		m.logger.Printf("[memento] %s: %d snapshots (%d unique after dedup) for %s",
-			r.archive, len(r.entries), added, domain)
+			r.archive, len(r.entries), added, query)
 	}
 	return all, nil
 }
@@ -242,6 +271,11 @@ func (m *Memento) fetchDomainCDX(ctx context.Context, domain string) ([]mementoE
 // timemap/json format (urlkey,timestamp,original,...) and CDX API format
 // (timestamp,original,digest).
 func (m *Memento) queryCDX(ctx context.Context, cdxURL, uriTemplate string) ([]mementoEntry, error) {
+	return m.queryCDXFormat(ctx, cdxURL, uriTemplate, cdxJSONArray)
+}
+
+// queryCDXFormat is queryCDX with an explicit response format.
+func (m *Memento) queryCDXFormat(ctx context.Context, cdxURL, uriTemplate string, format cdxFormat) ([]mementoEntry, error) {
 	resp, err := m.client.Get(ctx, cdxURL, nil)
 	if err != nil {
 		return nil, err
@@ -249,6 +283,18 @@ func (m *Memento) queryCDX(ctx context.Context, cdxURL, uriTemplate string) ([]m
 	body, err := ReadAll(resp)
 	if err != nil {
 		return nil, err
+	}
+
+	// An HTML body here means the endpoint answered with an error/redirect page
+	// rather than CDX data — a 404, a moved API path, or a block page. Report
+	// that plainly instead of letting the JSON decoder complain about '<'.
+	if looksLikeHTML(body) {
+		return nil, fmt.Errorf("endpoint returned HTML, not CDX data (HTTP %d, %s) — API path may have moved or the archive has no public CDX API",
+			resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	if format == cdxJSONLines {
+		return parseCDXJ(body, uriTemplate)
 	}
 
 	var rows [][]string
@@ -296,6 +342,79 @@ func (m *Memento) queryCDX(ctx context.Context, cdxURL, uriTemplate string) ([]m
 			Original: orig,
 			Digest:   digest,
 		})
+	}
+	return entries, nil
+}
+
+// looksLikeHTML reports whether a response body is an HTML document rather than
+// the expected CDX payload. Archives commonly answer a bad API path with a
+// styled 404 or a redirect stub, sometimes even under HTTP 200.
+func looksLikeHTML(body []byte) bool {
+	s := strings.TrimSpace(string(body))
+	if len(s) > 512 {
+		s = s[:512]
+	}
+	l := strings.ToLower(s)
+	return strings.HasPrefix(l, "<!doctype html") ||
+		strings.HasPrefix(l, "<html") ||
+		strings.HasPrefix(l, "<script") ||
+		strings.HasPrefix(l, "<link") ||
+		strings.HasPrefix(l, "<?xml")
+}
+
+// parseCDXJ parses the pywb/OpenWayback CDXJ format: newline-delimited JSON
+// objects with no header row. Field names vary between deployments, so both
+// the pywb spelling ("url") and the IA spelling ("original") are accepted.
+// Malformed lines are skipped rather than failing the whole query — a single
+// bad record should not discard thousands of good ones.
+func parseCDXJ(body []byte, uriTemplate string) ([]mementoEntry, error) {
+	var entries []mementoEntry
+	var skipped int
+
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var rec map[string]interface{}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			skipped++
+			continue
+		}
+
+		str := func(keys ...string) string {
+			for _, k := range keys {
+				if v, ok := rec[k].(string); ok && v != "" {
+					return v
+				}
+			}
+			return ""
+		}
+
+		ts := str("timestamp")
+		orig := str("url", "original")
+		if ts == "" || orig == "" {
+			skipped++
+			continue
+		}
+		t, err := time.Parse("20060102150405", ts)
+		if err != nil {
+			skipped++
+			continue
+		}
+
+		entries = append(entries, mementoEntry{
+			URI:      fmt.Sprintf(uriTemplate, ts, orig),
+			Datetime: t,
+			Original: orig,
+			Digest:   str("digest"),
+		})
+	}
+
+	// Content arrived but nothing was usable — the caller should hear about it
+	// rather than silently recording zero snapshots.
+	if len(entries) == 0 && skipped > 0 {
+		return nil, fmt.Errorf("CDXJ response had %d lines, none parseable", skipped)
 	}
 	return entries, nil
 }

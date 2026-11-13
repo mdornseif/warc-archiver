@@ -1,0 +1,13 @@
+[Unit]
+Description=Bucket archivebox-in regelmaessig auf neue URL-Listen pruefen
+
+[Timer]
+# Stuendlich, mit Zufallsversatz damit nicht alles zur vollen Stunde losrennt.
+OnCalendar=hourly
+RandomizedDelaySec=10m
+# Nach einem Neustart nachholen, falls ein Termin verpasst wurde.
+Persistent=true
+Unit=zeno-inbox.service
+
+[Install]
+WantedBy=timers.target

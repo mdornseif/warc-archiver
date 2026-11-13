@@ -1,0 +1,74 @@
+# exclusions.txt -- Regexe fuer Zenos --exclusion-file.
+#
+# Jede Zeile ist ein Go-Regex (RE2), das gegen die komplette URL geprueft wird.
+# Trifft es zu, wird die URL verworfen. Bei MAX_HOPS=0 gibt es keine entdeckten
+# Outlinks -- die Regexe greifen deshalb vor allem bei den ASSETS der gelisteten
+# Seiten (so fallen z.B. unten die Video-CDNs raus). Die Seeds sind bereits von
+# normalize-urls.py gefiltert, hier steht die zweite Verteidigungslinie.
+#
+# Kommentare beginnen mit '#'. Sparsam bleiben: ein zu breiter Regex kostet
+# stillschweigend Inhalte, die eigentlich archiviert werden sollten.
+
+# -- Nicht oeffentlich erreichbare Ziele --------------------------------------
+^https?://localhost([:/]|$)
+^https?://127\.[0-9]+\.[0-9]+\.[0-9]+([:/]|$)
+^https?://0\.0\.0\.0([:/]|$)
+^https?://10\.[0-9]+\.[0-9]+\.[0-9]+([:/]|$)
+^https?://192\.168\.[0-9]+\.[0-9]+([:/]|$)
+^https?://169\.254\.[0-9]+\.[0-9]+([:/]|$)
+^https?://172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+([:/]|$)
+^https?://\[::1\]
+^https?://\[[fF][cCdD][0-9a-fA-F]{2}:
+^https?://\[[fF][eE][89abAB][0-9a-fA-F]:
+^https?://[^/:]+\.(local|lan|internal|intern|home\.arpa|test|invalid|localdomain|onion)([:/]|$)
+
+# -- Endpunkte, die nichts archivierbares liefern ------------------------------
+# Aus- und Einloggen: Session-Muell, oft Endlosketten.
+(?i)/(logout|log-out|signout|sign-out|abmelden|deconnexion)(/|\?|$)
+(?i)[?&](do=)?logout
+(?i)/wp-login\.php
+(?i)/wp-admin/
+(?i)/xmlrpc\.php
+
+# -- Klassische Crawler-Fallen -------------------------------------------------
+# MediaWiki-Aktionen (Bearbeiten, Versionsgeschichte, Diffs) -- der Artikel
+# selbst wird ueber die normale URL erfasst.
+(?i)[?&]action=(edit|history|raw|purge|delete|watch|unwatch|info|rollback)
+(?i)[?&](diff|oldid|curid|printable|redlink)=
+(?i)/wiki/Spezial:
+(?i)/wiki/Special:
+# WordPress-Kommentarantworten erzeugen eine URL pro Kommentar.
+(?i)[?&]replytocom=
+# Kalender laufen bis in alle Ewigkeit weiter.
+(?i)[?&](calendar|cal_action|month|ical)=
+(?i)/events/[0-9]{4}-[0-9]{2}/
+# Sortier- und Filterparameter multiplizieren dieselbe Seite.
+(?i)[?&](orderby|order|sort|sortby|filter_|add-to-cart|shopping_cart)=
+# Session-IDs
+(?i)[?&](phpsessid|jsessionid|sid|sessionid)=
+
+# -- Teilen-Buttons ------------------------------------------------------------
+(?i)^https?://([^/]+\.)?(facebook|twitter|x)\.com/(sharer|share|intent)
+(?i)^https?://([^/]+\.)?(addtoany|addthis|sharethis|pinterest)\.com/
+(?i)^https?://([^/]+\.)?linkedin\.com/(share|sharing)
+(?i)^https?://([^/]+\.)?reddit\.com/submit
+(?i)^https?://([^/]+\.)?web\.archive\.org/save/
+
+# -- Optional: grosse Binaerdateien -------------------------------------------
+# --max-content-length deckelt die Groesse bereits. Wer Installer, Images und
+# Archive grundsaetzlich nicht will, entfernt die Rautezeichen. PDFs sind hier
+# bewusst NICHT gelistet -- die sind bei Quellenarchivierung meist der Kern.
+#(?i)\.(exe|msi|dmg|iso|img|apk|deb|rpm|zip|rar|7z|tgz|tar\.(gz|bz2|xz))(\?|$)
+
+# -- Bewegtbild und Streaming -------------------------------------------------
+# 2026-08-24: Eine Stichprobe des inbox-Jobs (310 GB) wurde von Sendermaterial
+# beherrscht -- images.ndr.de mit 6191 Records, dazu das Video-CDN
+# ndr-progressive.ard-mcdn.de. Fuer ein Dokumentenarchiv ist Bewegtbild kein
+# Ziel, und bei MAX_CONTENT_MB=2048 kommen einzelne Dateien im GB-Bereich
+# herein. Der URL-Regex ist der einzige Hebel dafuer -- Zeno wendet das
+# --exclusion-file auf Seeds und Assets gleichermassen an.
+(?i)\.(mp4|m4v|mov|webm|mkv|avi|wmv|flv|mpg|mpeg)([?#]|$)
+(?i)\.(mp3|m4a|aac|flac|ogg|oga|opus|wav)([?#]|$)
+(?i)\.(m3u8|mpd)([?#]|$)
+(?i)://[^/]*\.(ard-mcdn|akamaized|llnwd|edgesuite)\.(de|net|com)/
+(?i)://[^/]*(video|stream|media)-?cdn[^/]*/

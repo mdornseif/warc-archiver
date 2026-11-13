@@ -47,6 +47,7 @@ func main() {
 	var (
 		urlFlag     = flag.String("url", "", "Single URL to archive")
 		domainFlag  = flag.String("domain", "", "Domain to archive (e.g. example.com)")
+		prefixFlag  = flag.String("prefix", "", "Archive all URLs under a URL prefix (e.g. https://example.com/section/)")
 		outputFlag  = flag.String("output", "", "Output WARC file path (default: {target}-{timestamp}-{hostname}.warc.gz)")
 		workersFlag = flag.Int("workers", 5, "Number of parallel workers per source")
 		fromFlag    = flag.String("from", "", "From datetime (RFC3339, e.g. 2020-01-01T00:00:00Z)")
@@ -56,10 +57,11 @@ func main() {
 	)
 	flag.Parse()
 
-	if *urlFlag == "" && *domainFlag == "" {
+	if *urlFlag == "" && *domainFlag == "" && *prefixFlag == "" {
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		fmt.Fprintf(os.Stderr, "  warc-archiver -url https://example.com -output out.warc.gz\n")
-		fmt.Fprintf(os.Stderr, "  warc-archiver -domain example.com -output out.warc.gz\n\n")
+		fmt.Fprintf(os.Stderr, "  warc-archiver -domain example.com -output out.warc.gz\n")
+		fmt.Fprintf(os.Stderr, "  warc-archiver -prefix https://example.com/section/ -output out.warc.gz\n\n")
 		flag.PrintDefaults()
 		os.Exit(1)
 	}
@@ -90,6 +92,9 @@ func main() {
 		if target == "" {
 			target = *domainFlag
 		}
+		if target == "" {
+			target = *prefixFlag
+		}
 		outputFile = defaultOutputName(target)
 	}
 
@@ -108,7 +113,12 @@ func main() {
 	}
 	defer a.Close()
 
-	if *urlFlag != "" {
+	if *prefixFlag != "" {
+		log.Printf("Archiving URL prefix: %s", *prefixFlag)
+		if err := a.ArchivePrefix(*prefixFlag); err != nil {
+			log.Fatalf("Archive failed: %v", err)
+		}
+	} else if *urlFlag != "" {
 		log.Printf("Archiving single URL: %s", *urlFlag)
 		if err := a.ArchiveURL(*urlFlag); err != nil {
 			log.Fatalf("Archive failed: %v", err)

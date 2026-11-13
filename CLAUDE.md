@@ -92,7 +92,7 @@ A record is skipped if `(TargetURI + PayloadDigest)` was already seen. If no dig
 | Source | Default req/s | Notes |
 |---|---|---|
 | Common Crawl | 2 | CC requests polite access |
-| Memento | 2 | Applied per TimeGate/TimeMap host |
+| Memento | 0.5 | Applied per TimeGate/CDX host |
 | Live crawler | 1 | Conservative default |
 
 Change via `sources.NewHTTPClient(rps, maxRetry)` in each source constructor.
@@ -109,11 +109,17 @@ src.WithIndexes(indexes[:10])                // e.g. 10 most recent
 
 ## Memento behaviour
 
-- Prefers the **IA JSON TimeMap** (`/timemap/json/<url>?collapse=digest`) to enumerate all snapshots. The `collapse=digest` parameter deduplicates at query time, returning only one entry per unique content — equivalent to the CDX API's collapse feature.
-- Falls back to a single **TimeGate** query if the TimeMap is unavailable.
-- The Memento Aggregator (`timetravel.mementoweb.org`) is tried first in TimeGate mode because it queries multiple archives simultaneously.
+- Enumeration always goes through the **CDX API**, for single URLs (`matchType=exact`) as well as domains (`domain`) and prefixes (`prefix`). All archives in `defaultCDXArchives` are queried in parallel and merged, deduplicating on `original+digest`. `collapse=digest` deduplicates at query time.
+- Do **not** use IA's `/timemap/json/` endpoint. The path needs a `/web/` segment (without it: 404 plus an HTML page), and even when correct it ignores `collapse=digest` and returns a bare `[]`. Both failures are silent, which previously degraded `-url` mode to a single TimeGate hit.
+- Two CDX response formats are in play, both requested with `output=json` (see `cdxFormat`):
+  - `cdxJSONArray` — IA: one JSON array of arrays, first row is the header.
+  - `cdxJSONLines` — pywb/CDXJ (arquivo.pt): newline-delimited JSON objects, no header, `text/x-ndjson`.
+  The field naming also differs: IA calls the URL column `original`, pywb calls it `url` (`cdxArchive.urlField`). Requesting the wrong name silently drops the column.
+- Falls back to a single **TimeGate** query if CDX enumeration fails.
 - IA snapshots are fetched with the `id_` modifier to suppress banner injection and retrieve the raw original response.
-- The Internet Archive source (`internetarchive.go`) was removed — the Memento TimeMap covers the same data via the same IA infrastructure.
+- The Internet Archive source (`internetarchive.go`) was removed — the CDX API covers the same data via the same IA infrastructure.
+- **A 5xx from a replayed memento is content, not an error.** Wayback replays the origin's status code, so a site that was broken when crawled replays as HTTP 500. `isReplayedMemento` (in `httpclient.go`) detects this via the `Memento-Datetime` / `X-Archive-Src` headers and returns the response instead of retrying it — retrying is futile and discarding it loses a valid record. Archive-side 5xx (no such headers) still retry normally.
+- The UK Web Archive (`webarchive.org.uk`) is intentionally not configured: every `/wayback/` path answers 200 with a "400 Redirect" HTML stub, and its holdings are largely reading-room-only.
 
 ## Dependencies
 

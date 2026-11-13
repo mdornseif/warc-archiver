@@ -1,0 +1,63 @@
+# zeno-inbox.conf -- nach /home/archive/zeno-inbox.conf kopieren und anpassen.
+#
+# Shell-Syntax. Wird von zeno-inbox.sh gesourct und ueberschreibt die Defaults
+# im Skript. Umgebungsvariablen haben Vorrang vor dieser Datei.
+
+# -- Pfade ---------------------------------------------------------------------
+#ZENO_HOME=/home/archive                       # cwd fuer Zeno; Jobs landen in $ZENO_HOME/jobs/
+#ZENO_BIN=/home/archive/go/bin/Zeno
+#ZENO_CONFIG=/home/archive/zeno-config.yaml
+#WORKDIR=/home/archive/inbox                   # Laeufe, Logs, Lockfile
+#NEEDS_FRESH=/home/archive/inbox/needs-fresh-job.txt  # Listen mit abgebrochenem
+                                                 # Crawl: naechster Versuch mit frischem Job
+#EXCLUSIONS=/home/archive/zeno-inbox/exclusions.txt
+
+# -- Zentrale Sperrliste -------------------------------------------------------
+# Wird bei jedem Lauf geholt und mit der lokalen exclusions.txt zusammengelegt.
+# Leere Zuweisung schaltet sie ab -- dann gilt nur exclusions.txt. Ist sie nicht
+# erreichbar, greift EXCLUSIONS_CACHE; fehlt auch der, bricht der Lauf ab.
+#EXCLUSIONS_URL=https://tywb.foxel.org/skiplist.zeno
+#EXCLUSIONS_URL=
+#EXCLUSIONS_CACHE=/home/archive/inbox/skiplist.zeno
+#EXCLUSIONS_TIMEOUT=30                          # Sekunden fuer den Download
+
+# -- Buckets -------------------------------------------------------------------
+#BUCKET_IN=zeno:archivebox-in                # Eingangskorb
+#DONE_PREFIX=_done                             # erledigte Listen: _done/<JJJJ-MM>/<pfad>
+#WARC_OUT=zeno:warc/inbox                    # fertige WARCs: <JJJJ-MM>/
+#UPLOAD_META=1                                 # Seeds/Statistik/Zeno-Log mit hochladen
+
+# -- Zeno ----------------------------------------------------------------------
+#OPERATOR=md@foxel.org
+#JOB=inbox                                     # gemeinsamer Job: Seencheck ueber alle Laeufe
+
+# -- Crawl-Parameter -----------------------------------------------------------
+# MAX_HOPS=0 ist bewusst: nur die gelisteten Seiten plus Requisiten, keine
+# Outlink-Verfolgung. Das ist die einzige zuverlaessige Volumenbremse -- siehe
+# README ("Warum Hop 0"). Wichtig: nur *verlinkte* Dokumente (z.B. ein PDF,
+# das nicht selbst in der Liste steht) werden dabei nicht erfasst; wer ein
+# Dokument will, listen dessen URL.
+#MAX_HOPS=0                                    # 0 = gelistete Seiten + Requisiten
+#WORKERS=20
+#ASSETS=2
+#RL_CAPACITY=5                                 # Burst pro Host
+#RL_REFILL=1                                   # Requests/s pro Host
+#MAX_CONTENT_MB=2048                           # MiB je Ressource; 0 = unbegrenzt
+#MIN_SPACE_GB=50
+#WARC_POOL=2
+#WARC_SIZE_MB=1024
+#MIN_WARC_BYTES=2048                           # kleinere WARCs sind leere Huellen und fliegen raus
+#WARC_ON_DISK=1                                # 0 = Payloads im RAM puffern (schneller, aber OOM-Risiko)
+#TIME_LIMIT_GRACE=900                            # Sekunden zwischen SIGINT und SIGKILL bei -T.
+                                                 # Zenos Shutdown wartet auf die laufenden Abrufe
+                                                 # und braucht mehr als die frueheren 300 s; zu
+                                                 # knapp heisst abgeschnittene *.warc.gz.open.
+#CONN_READ_DEADLINE=3m                         # Leerlauf zwischen zwei Reads, nicht Gesamtdauer
+
+# -- Was nie gecrawlt wird -----------------------------------------------------
+# Glob-Muster gegen den Dateinamen (ohne Pfad). Alles mit Praefix 'private-'
+# bleibt liegen: private Browsing-Historie und interne Adressen.
+#SKIP_GLOBS=(
+#    "private-*"
+#    "_*"
+#)

@@ -84,6 +84,14 @@ func (c *HTTPClient) Get(ctx context.Context, url string, headers map[string]str
 			}
 		}
 
+		// If a previous attempt failed with a TLS error, there's no point retrying
+		// the same URL — the certificate won't change between attempts. Exit early
+		// so callers can fall back to HTTP (or give up) without the backoff delay.
+		if attempt > 0 && isTLSError(lastErr) {
+			c.statsDB.RecordError(c.source, url, 0, attempt, lastErr.Error())
+			return nil, fmt.Errorf("after %d attempts: %w", attempt, lastErr)
+		}
+
 		if err := c.limiter.Wait(ctx); err != nil {
 			return nil, err
 		}
@@ -100,7 +108,7 @@ func (c *HTTPClient) Get(ctx context.Context, url string, headers map[string]str
 		resp, err := c.client.Do(req)
 		if err != nil {
 			lastErr = err
-			isFinal := attempt >= c.maxRetry
+			isFinal := attempt >= c.maxRetry || isTLSError(err)
 			log.Printf("[http] attempt %d/%d failed (%s): %v",
 				attempt+1, c.maxRetry+1, url, err)
 			c.errLog.Record(HTTPErrorEvent{
@@ -113,7 +121,21 @@ func (c *HTTPClient) Get(ctx context.Context, url string, headers map[string]str
 				Error:       err.Error(),
 				Final:       isFinal,
 			})
+			if isTLSError(err) {
+				c.statsDB.RecordError(c.source, url, 0, attempt+1, err.Error())
+				return nil, fmt.Errorf("TLS error: %w", err)
+			}
 			continue
+		}
+
+		// A replayed memento carries the ORIGIN's status code, not the archive's.
+		// A 500 here means the site itself answered 500 when it was crawled --
+		// that is archived content we want, not an infrastructure failure.
+		// Retrying is futile (the capture never changes) and discarding it loses
+		// a valid record, so return it as a success.
+		if isReplayedMemento(resp) && resp.StatusCode >= 500 {
+			c.statsDB.RecordSuccess(c.source, url, resp.StatusCode, attempt+1)
+			return resp, nil
 		}
 
 		// Retry on 429 Too Many Requests or any 5xx server error.
@@ -154,6 +176,22 @@ func (c *HTTPClient) Get(ctx context.Context, url string, headers map[string]str
 	}
 	c.statsDB.RecordError(c.source, url, 0, c.maxRetry+1, lastErr.Error())
 	return nil, fmt.Errorf("after %d attempts: %w", c.maxRetry+1, lastErr)
+}
+
+// isReplayedMemento reports whether a response is an archived capture replayed
+// by a web archive, as opposed to an error produced by the archive itself.
+//
+// Both headers are set by the replay layer only once it has located and served
+// a capture: Memento-Datetime is required by RFC 7089 for a memento, and
+// X-Archive-Src names the WARC the record came from. When either is present the
+// HTTP status belongs to the origin server at crawl time, so a 5xx is real
+// archived content rather than a transient failure worth retrying.
+//
+// Genuine archive-side errors (overload, throttling, an unplayable record) carry
+// neither header and still follow the normal retry path.
+func isReplayedMemento(resp *http.Response) bool {
+	return resp.Header.Get("Memento-Datetime") != "" ||
+		resp.Header.Get("X-Archive-Src") != ""
 }
 
 // GetRange performs a range GET request.

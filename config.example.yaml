@@ -18,12 +18,13 @@ output_dir: ./WARC
 # Recommended: 5–20 for Wayback, 3–5 for live crawls.
 workers: 10
 
-# Sources to run for each domain.
-# Wayback Machine is strongly recommended for obscure/defunct sites.
-# Live crawl and Common Crawl are opt-in.
+# Sources to run for each domain. All three are on by default.
+# Set one to false to skip it, or override per run with -A / -W / -L / -S.
+# Common Crawl needs AWS credentials and athena_s3 below; without them it is
+# skipped with a warning instead of failing the run.
+use_commoncrawl: true
 use_wayback: true
-use_live: false
-use_commoncrawl: false
+use_live: true
 
 # Athena crawl IDs to search (comma-separated).
 # Each ID triggers a separate Athena query — more IDs = higher cost and time.
@@ -34,7 +35,8 @@ athena_crawls: CC-MAIN-2024-10
 
 
 # ── AWS / Athena ──────────────────────────────────────────────────────────────
-# Required only when use_commoncrawl is true.
+# Required for the Common Crawl source (on by default).
+# Set use_commoncrawl: false if you have no AWS account.
 
 # Named AWS credentials profile from ~/.aws/credentials (recommended).
 # Using a named profile avoids storing secrets in this file.

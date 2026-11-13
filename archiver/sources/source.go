@@ -64,6 +64,7 @@ type Options struct {
 	From     time.Time
 	To       time.Time
 	IsDomain bool
+	IsPrefix bool // archive all URLs under a URL prefix (e.g. https://example.com/section/)
 	Verbose  bool
 	ErrorLog *ErrorLog // may be nil; all HTTP errors are written here when set
 	StatsDB  *StatsDB  // may be nil; per-source success/error rates are recorded here when set
