@@ -3,7 +3,7 @@ warc-archiver
 athena-cc
 
 # Archives
-WARC/
+/WARC/
 *.warc.gz
 *.errors.jsonl
 *.stats.db
@@ -13,3 +13,16 @@ config.yaml
 *~
 archives/*
 *.warc.gz
+
+# Crawler binaries built in the repo root
+/dgo-crawl
+/obstgarten-crawl
+/obstsortenerhalt-crawl
+/streuobst-crawl
+
+# Crawl state and logs
+*.done
+*.log
+
+# Zeno job directories
+jobs/

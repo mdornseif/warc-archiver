@@ -19,7 +19,6 @@ import (
 // Writer is a thread-safe WARC file writer.
 type Writer struct {
 	mu        sync.Mutex
-	gw        *gzip.Writer
 	marshaler gowarc.Marshaler
 	out       io.WriteCloser
 }
@@ -32,14 +31,11 @@ type WarcInfoData struct {
 	IP       string
 }
 
-// NewWriter creates a new gzip-compressed WARC writer around w.
+// NewWriter creates a seekable gzip-compressed WARC writer around w: every
+// record is compressed as its own gzip member, so readers can seek to a
+// record by offset and the file stays valid up to the last complete record.
 func NewWriter(w io.WriteCloser) (*Writer, error) {
-	gw, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
-	if err != nil {
-		return nil, err
-	}
 	return &Writer{
-		gw:        gw,
 		marshaler: gowarc.NewMarshaler(),
 		out:       w,
 	}, nil
@@ -79,7 +75,7 @@ func (w *Writer) WriteWarcInfo(d WarcInfoData) error {
 	}
 	defer warcRec.Close()
 
-	_, _, err = w.marshaler.Marshal(w.gw, warcRec, 0)
+	_, err = w.marshalMember(warcRec)
 	return err
 }
 
@@ -123,7 +119,7 @@ func (w *Writer) WriteRecord(rec *sources.Record) (int, error) {
 	}
 	defer warcRec.Close()
 
-	_, n, err := w.marshaler.Marshal(w.gw, warcRec, 0)
+	n, err := w.marshalMember(warcRec)
 	if err != nil {
 		return int(n), err
 	}
@@ -154,17 +150,28 @@ func (w *Writer) writeMetadata(responseID string, rec *sources.Record) (int64, e
 	}
 	defer mr.Close()
 
-	_, n, err := w.marshaler.Marshal(w.gw, mr, 0)
-	return n, err
+	return w.marshalMember(mr)
 }
 
-// Close flushes and closes the underlying writer.
+// marshalMember writes one record as a separate gzip member and returns the
+// uncompressed record size. Called with the lock held.
+func (w *Writer) marshalMember(rec gowarc.WarcRecord) (int64, error) {
+	gz, err := gzip.NewWriterLevel(w.out, gzip.BestSpeed)
+	if err != nil {
+		return 0, err
+	}
+	_, n, err := w.marshaler.Marshal(gz, rec, 0)
+	if err != nil {
+		gz.Close()
+		return n, err
+	}
+	return n, gz.Close()
+}
+
+// Close closes the underlying writer. Every record is already complete.
 func (w *Writer) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.gw.Close(); err != nil {
-		return err
-	}
 	return w.out.Close()
 }
 
