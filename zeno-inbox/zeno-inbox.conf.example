@@ -61,3 +61,9 @@
 #    "private-*"
 #    "_*"
 #)
+
+# Ordner im Bucket, die der automatische Lauf auslaesst (mit '/' am Ende).
+# Einzelne Listen daraus gehen weiterhin mit -F.
+#SKIP_PREFIXES=(
+#    "obstdoc/"
+#)

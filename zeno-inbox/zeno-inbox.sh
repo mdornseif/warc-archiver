@@ -158,6 +158,10 @@ SKIP_GLOBS=(
     "_*"
 )
 
+# Ordner im Bucket, die nicht automatisch abgearbeitet werden (Pfad-Praefix mit
+# abschliessendem '/', z. B. "obstdoc/"). -F <liste> geht daran vorbei.
+SKIP_PREFIXES=()
+
 CONFIG_FILE="${ZENO_INBOX_CONF:-$ZENO_HOME/zeno-inbox.conf}"
 if [[ -f "$CONFIG_FILE" ]]; then
     # shellcheck disable=SC1090
@@ -329,6 +333,15 @@ is_skipped() {
     return 1
 }
 
+# Liegt der Pfad unter einem der SKIP_PREFIXES?
+is_skipped_prefix() {
+    local path="$1" prefix
+    for prefix in "${SKIP_PREFIXES[@]}"; do
+        if [[ -n "$prefix" && "$path" == "$prefix"* ]]; then return 0; fi
+    done
+    return 1
+}
+
 # Queue-Rueckstand abgebrochener Laeufe loeschen.
 #
 # Zeno haelt die Queue des Jobs in jobs/<job>/lq.db (SQLite, Tabelle 'urls' mit
@@ -487,6 +500,7 @@ else
     # Erst in eine Datei schreiben, dann lesen: bei 'while read < <(rclone ...)'
     # verschwindet ein Fehler von rclone lautlos und der Lauf meldet faelschlich
     # "nichts zu tun".
+    SKIPPED_PREFIX=0
     LISTING="$(mktemp)"
     trap 'rm -f "$LISTING"' EXIT
     if ! rclone lsf -R --files-only --include "*.txt" "$BUCKET_IN" | sort > "$LISTING"; then
@@ -498,6 +512,11 @@ else
         case "$path" in
             "$DONE_PREFIX"/*|_skipped/*|_failed/*) continue ;;
         esac
+        # Ohne Log-Zeile je Datei: unter obstdoc/ liegen ueber 2000 Listen.
+        if is_skipped_prefix "$path"; then
+            SKIPPED_PREFIX=$((SKIPPED_PREFIX + 1))
+            continue
+        fi
         base="${path##*/}"
         if is_skipped "$base"; then
             log "uebersprungen (Muster): $path"
@@ -505,6 +524,9 @@ else
         fi
         CANDIDATES+=("$path")
     done < "$LISTING"
+    if [[ $SKIPPED_PREFIX -gt 0 ]]; then
+        log "uebersprungen (Ordner ${SKIP_PREFIXES[*]}): $SKIPPED_PREFIX Liste(n)"
+    fi
 fi
 
 printf '\n%szeno-inbox%s\n' "$BOLD" "$RESET"

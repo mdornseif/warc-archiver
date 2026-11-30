@@ -1,7 +1,5 @@
 [Unit]
-# Optional -- der Betrieb laeuft derzeit manuell. Zum Aktivieren:
-#   sudo cp zeno-inbox.{service,timer} /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now zeno-inbox.timer
+# Wird mit dem Timer von my_ansible/playbooks/zeno-inbox.yml eingerichtet.
 Description=Zeno crawlt URL-Listen aus dem Bucket archivebox-in
 Documentation=file:/home/archive/zeno-inbox/README.md
 After=network-online.target

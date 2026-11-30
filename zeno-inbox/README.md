@@ -71,6 +71,7 @@ Ein `flock` auf `~/inbox/.lock` verhindert parallele Laeufe. Laufprotokoll:
 | `_*` (z. B. `_knutbert-zugriffstest-*`) | uebersprungen -- Zugriffstests, keine URLs |
 | `private-*` (z. B. `private-md-safari-*.txt`) | uebersprungen -- alles mit diesem Praefix gilt als privat. Die Safari-Dumps enthalten Browsing-Historie und interne Adressen (`192.168.*`, `fe80::*`, Router-Config-Seiten). Bei Bedarf `SKIP_GLOBS` in der Konfiguration anpassen; die Filter in `normalize-urls.py` und `exclusions.txt` fangen die internen Ziele dann ab. |
 | `_done/**`, `_skipped/**`, `_failed/**` | uebersprungen |
+| Ordner aus `SKIP_PREFIXES` (auf amanda: `obstdoc/`) | vom automatischen Lauf ausgelassen; einzelne Listen daraus gehen mit `-F` |
 
 Eine Liste gilt erst als erledigt, wenn Crawl **und** Upload **und** das
 Verschieben nach `_done/` geklappt haben. Bricht etwas ab, bleibt die Datei im
@@ -175,7 +176,7 @@ Replay unbrauchbar.
 | `--capture-alternate-pages` | an | `<link rel="alternate">`: Druckversionen, hreflang-Varianten, Feeds. Billig, weil bei Hop 0 ohne Weiterverfolgung. |
 | `--workers` | `20` | Der Crawl ist I/O-gebunden, nicht CPU-gebunden; 8 Kerne tragen das. Bei Listen ueber viele verschiedene Hosts skaliert das direkt, weil die Bremse pro Host greift, nicht global. |
 | `--max-concurrent-assets` | `2` | Pro Worker. 20 x 2 = bis zu 40 gleichzeitige Asset-Abrufe -- genug, ohne einen kleinen Server zu erschlagen. |
-| `--rate-limit-capacity` / `--rate-limit-refill-rate` | `5` / `1` | Token-Bucket **pro Host**: im Mittel 1 Request/s, Burst 5. Das ist die Einstellung aus `monatscrawl.sh` und deutlich hoeflicher als Zenos Default (150/50). Kleine Vereinsseiten stehen oft auf Shared Hosting. |
+| `--rate-limit-capacity` / `--rate-limit-refill-rate` | `5` / `1` | Token-Bucket **pro Host**: im Mittel 1 Request/s, Burst 5 (auf amanda per `RL_CAPACITY=1` ohne Burst). `Retry-After` beachtet Zeno nicht. Das ist die Einstellung aus `monatscrawl.sh` und deutlich hoeflicher als Zenos Default (150/50). Kleine Vereinsseiten stehen oft auf Shared Hosting. |
 | `--max-content-length` | `2048` (MiB) | Hartes Limit je Ressource, doppelt durchgesetzt: einmal am `Content-Length`-Header, einmal mitten im Download. 2 GiB deckt auch dicke Scan-PDFs ab. `MAX_CONTENT_MB=0` schaltet die Pruefung ganz aus. |
 | `--warc-on-disk` | an | Ohne dieses Flag haelt Zeno **jeden Payload komplett im RAM**. 20 Worker mal mehrere hundert MB grosse PDFs sprengen die 15 GB dieser Maschine. Kostet Platten-I/O im Temp-Verzeichnis des Jobs. |
 | `--conn-read-deadline` | `3m` | Kein Gesamt-Timeout, sondern die erlaubte Pause zwischen zwei erfolgreichen Reads (wird nach jedem Read zurueckgesetzt). Zenos Default von 60 s reisst grosse Downloads von zaehen Servern ab. |
@@ -373,13 +374,11 @@ Auswege, keiner davon Default:
 
 ## Regelmaessiger Betrieb
 
-Derzeit manuell. Die Units in `systemd/` machen daraus einen stuendlichen
-Timer:
+Stuendlich per systemd-Timer. Skripte, Units und die beiden Einstellungen in
+`zeno-inbox.conf` richtet Ansible ein:
 
 ```bash
-sudo cp /home/archive/zeno-inbox/systemd/zeno-inbox.{service,timer} /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now zeno-inbox.timer
+ansible-playbook -i inventory.ini playbooks/zeno-inbox.yml   # in my_ansible
 systemctl list-timers zeno-inbox.timer
 journalctl -u zeno-inbox.service -f
 ```
@@ -409,4 +408,4 @@ Nicht gesetzt und warum nicht:
 | `normalize-urls.py` | Rohliste -> Seed-Liste (Filter, Dedup, Statistik) |
 | `exclusions.txt` | Lokale Regexe; wird mit der zentralen Sperrliste zu `~/inbox/exclusions-merged.txt` zusammengelegt |
 | `zeno-inbox.conf.example` | Vorlage fuer `/home/archive/zeno-inbox.conf` |
-| `systemd/` | Optionale Unit und Timer |
+| `systemd/` | Unit und Timer (stuendlich) |
